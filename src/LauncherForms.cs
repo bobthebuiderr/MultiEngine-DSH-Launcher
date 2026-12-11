@@ -66,16 +66,17 @@ internal sealed class LaunchConfigurationForm : Form
     private readonly TextBox _folderBox = new();
     private readonly ModernCheckBox _restart = new() { Text = "Restart an existing inference server if needed" };
     private readonly ModernCheckBox _update = new() { Text = "Update DSH to the latest release before launching" };
+    private readonly ModernCheckBox _skipSearxng = new() { Text = "Skip SearXNG (run without local search server)" };
 
     public LaunchRequest? Request { get; private set; }
 
     public LaunchConfigurationForm(LauncherOptions options, InferenceEngine engine, List<ModelChoice> models,
         string lastModel, List<StrataProfileChoice> strataProfiles, string lastStrataProfile, IEnumerable<string> recentFolders, string? defaultFolder = null,
-        bool defaultRestart = false, bool defaultUpdate = false)
+        bool defaultRestart = false, bool defaultUpdate = false, bool defaultSkipSearxng = false)
     {
         _options = options; _engine = engine; _models = models; _lastModel = lastModel; _strataProfiles = strataProfiles; _lastStrataProfile = lastStrataProfile;
         _recentFolders = recentFolders.ToList();
-        UiTheme.ConfigureForm(this, "DSH Multi-Engine — Launcher", engine == InferenceEngine.LlamaCpp ? new Size(760, 520) : new Size(760, 465), new Size(660, 440));
+        UiTheme.ConfigureForm(this, "DSH Multi-Engine — Launcher", engine == InferenceEngine.LlamaCpp ? new Size(760, 550) : new Size(760, 495), new Size(660, 470));
 
         var title = UiTheme.Label(engine == InferenceEngine.LlamaCpp ? "Launch DSH with llama.cpp" : "Launch DSH with Strata", title: true);
         title.Location = new Point(24, 18); title.Size = new Size(700, 34); Controls.Add(title);
@@ -130,6 +131,7 @@ internal sealed class LaunchConfigurationForm : Form
         _restart.Text = engine == InferenceEngine.LlamaCpp ? "Restart llama-server even if it is already running" : "Require a fresh Strata start (an existing server will not be terminated)";
         _restart.Location = new Point(24, checkY); _restart.Size = new Size(600, 24); _restart.Checked = defaultRestart; Controls.Add(_restart);
         _update.Location = new Point(24, checkY + 30); _update.Size = new Size(600, 24); _update.Checked = defaultUpdate; Controls.Add(_update);
+        _skipSearxng.Location = new Point(24, checkY + 60); _skipSearxng.Size = new Size(600, 24); _skipSearxng.Checked = defaultSkipSearxng; Controls.Add(_skipSearxng);
 
         var btnY = ClientSize.Height - 56;
         var back = UiTheme.Button("Back"); back.Location = new Point(386, btnY); back.Size = new Size(100, 38); back.Anchor = AnchorStyles.Right | AnchorStyles.Bottom; back.DialogResult = DialogResult.Retry;
@@ -613,9 +615,17 @@ internal sealed class SupervisorForm : Form
             var healthy = !processExited && await NetworkChecks.IsInferenceHealthyAsync(_session.BaseUrl, _session.ApiKey, requireStatusOk: _session.Engine == InferenceEngine.LlamaCpp);
             _enginePill.PillText = (_session.Engine == InferenceEngine.LlamaCpp ? "llama.cpp: " : "Strata: ") + (processExited ? "EXITED" : healthy ? "healthy" : "not responding");
             _enginePill.DotColor = processExited ? Palette.Danger : healthy ? Palette.Success : Palette.Warning;
-            var sx = await NetworkChecks.IsSearxngHealthyAsync(_options.SearxngBaseUrl);
-            _searxPill.PillText = "SearXNG: " + (sx.Healthy ? "healthy" : "unavailable");
-            _searxPill.DotColor = sx.Healthy ? Palette.Success : Palette.Warning;
+            if (_session.SkipSearxng)
+            {
+                _searxPill.PillText = "SearXNG: skipped";
+                _searxPill.DotColor = Palette.Muted;
+            }
+            else
+            {
+                var sx = await NetworkChecks.IsSearxngHealthyAsync(_options.SearxngBaseUrl);
+                _searxPill.PillText = "SearXNG: " + (sx.Healthy ? "healthy" : "unavailable");
+                _searxPill.DotColor = sx.Healthy ? Palette.Success : Palette.Warning;
+            }
             _uptimePill.PillText = "Uptime  " + (DateTime.Now - _session.StartedAt).ToString(@"hh\:mm\:ss");
             if (_timer.Interval < 3000) _timer.Interval = 3000;
         }

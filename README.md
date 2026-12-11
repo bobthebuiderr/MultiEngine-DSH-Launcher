@@ -42,12 +42,3 @@ On first run, `DSHLauncher.exe` creates and stores all of its configuration, sta
 
 - Strata connections are restricted to loopback hosts (`127.0.0.1`, `::1`, `localhost`).
 - Closing the Supervisor window stops only the inference server started by the launcher; externally managed Strata runtimes, SearXNG, and DSH are not terminated.
-
-## Credits
-
-This is an unofficial community launcher built to work alongside the following projects:
-
-- [Strata](https://github.com/Niko1221/Strata) — Local LLM serving engine, profiles, and terminal monitor.
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) — High-performance local GGUF inference server.
-- **DSH** — DeepSeek Harness web interface and agent runtime.
-- [SearXNG](https://github.com/searxng/searxng) — Self-hosted metasearch engine.

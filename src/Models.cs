@@ -79,6 +79,7 @@ internal sealed class LauncherState
     public string LastModel { get; set; } = "";
     public string LastStrataProfile { get; set; } = "";
     public List<string> RecentFolders { get; set; } = [];
+    public bool SkipSearxng { get; set; }
 }
 
 internal sealed class LaunchRequest
@@ -91,6 +92,7 @@ internal sealed class LaunchRequest
     public string Workspace { get; init; } = "";
     public bool ForceRestart { get; init; }
     public bool UpdateDsh { get; init; }
+    public bool SkipSearxng { get; init; }
     public string ServerArgumentsText { get; init; } = "";
     public string DshEnvironmentText { get; init; } = "";
     public Dictionary<string, string> ExtraEnvironment { get; init; } = new(StringComparer.OrdinalIgnoreCase);
@@ -113,5 +115,6 @@ internal sealed class RunningSession
     public Process? InferenceProcess { get; set; }
     public Process? DshProcess { get; set; }
     public bool InferenceStartedByLauncher { get; set; }
+    public bool SkipSearxng { get; init; }
     public DateTime StartedAt { get; init; } = DateTime.Now;
 }

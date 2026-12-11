@@ -120,7 +120,7 @@ internal static class Program
             }
 
             using var launcher = new LaunchConfigurationForm(options, engine, modelItems, pickerLastModel, strataProfiles, state.LastStrataProfile,
-                state.RecentFolders, selected?.Workspace, selected?.ForceRestart ?? false, selected?.UpdateDsh ?? false);
+                state.RecentFolders, selected?.Workspace, selected?.ForceRestart ?? false, selected?.UpdateDsh ?? false, selected?.SkipSearxng ?? state.SkipSearxng);
             var launcherResult = launcher.ShowDialog();
             if (launcherResult == DialogResult.Retry) goto selectEngine;
             if (launcherResult != DialogResult.OK || launcher.Request == null)
@@ -128,6 +128,7 @@ internal static class Program
                 LogService.Info("Launch cancelled at model/workspace selection."); return;
             }
             selected = launcher.Request;
+            state.SkipSearxng = selected.SkipSearxng;
             if (engine == InferenceEngine.LlamaCpp)
                 pickerLastModel = Path.GetRelativePath(options.ModelDirectory, selected.ModelPath);
             else

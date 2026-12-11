@@ -41,8 +41,12 @@ internal sealed class LauncherOrchestrator
         var dshExecutable = ResolveDshCommand();
         await ValidateEnginePrerequisitesAsync(request).ConfigureAwait(false);
 
-        _status("Checking SearXNG...");
-        await StartSearxngIfNeededAsync().ConfigureAwait(false);
+        if (!request.SkipSearxng)
+        {
+            _status("Checking SearXNG...");
+            await StartSearxngIfNeededAsync().ConfigureAwait(false);
+        }
+        else LogService.Info("Skipping SearXNG startup (disabled by user).");
         _cancellationToken.ThrowIfCancellationRequested();
 
         string baseUrl;
@@ -69,10 +73,8 @@ internal sealed class LauncherOrchestrator
 
         _cancellationToken.ThrowIfCancellationRequested();
         _status("Configuring DSH environment...");
-        var childEnvironment = new Dictionary<string, string>(request.ExtraEnvironment, StringComparer.OrdinalIgnoreCase)
-        {
-            ["SEARXNG_BASE_URL"] = _options.SearxngBaseUrl
-        };
+        var childEnvironment = new Dictionary<string, string>(request.ExtraEnvironment, StringComparer.OrdinalIgnoreCase);
+        if (!request.SkipSearxng) childEnvironment["SEARXNG_BASE_URL"] = _options.SearxngBaseUrl;
         if (request.Engine == InferenceEngine.Strata)
         {
             // DSH's existing OpenAI-compatible provider may retain apiKeyEnv=LLAMA_CPP_API_KEY.
@@ -128,7 +130,7 @@ internal sealed class LauncherOrchestrator
             details.Add($"Strata CLI       : {_options.StrataExecutable}");
         }
         details.Add($"API endpoint     : {baseUrl}/v1");
-        details.Add($"SearXNG          : {_options.SearxngBaseUrl}");
+        details.Add($"SearXNG          : {(request.SkipSearxng ? "(skipped)" : _options.SearxngBaseUrl)}");
         details.Add($"DSH Web          : {_options.DshWebUrl}");
         details.Add($"Workspace        : {(string.IsNullOrWhiteSpace(request.Workspace) ? "(none)" : request.Workspace)}");
         details.Add($"Inference log    : {_inferenceLog}");
@@ -158,7 +160,8 @@ internal sealed class LauncherOrchestrator
             DshStderrLog = dshStderr,
             InferenceProcess = _inference?.Process,
             DshProcess = _dsh,
-            InferenceStartedByLauncher = _inferenceStarted
+            InferenceStartedByLauncher = _inferenceStarted,
+            SkipSearxng = request.SkipSearxng
         };
         _startupSucceeded = true;
         return session;
