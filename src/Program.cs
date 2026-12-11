@@ -106,7 +106,14 @@ internal static class Program
             if (engine == InferenceEngine.LlamaCpp)
             {
                 if (!Directory.Exists(options.ModelDirectory))
-                    throw new DirectoryNotFoundException($"Model directory not found: {options.ModelDirectory}");
+                {
+                    var pick = MessageBox.Show($"Model directory was not found:\r\n{options.ModelDirectory}\r\n\r\nWould you like to select your GGUF models folder now?", "Select GGUF Models Folder", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    if (pick != DialogResult.Yes) goto selectEngine;
+                    using var fbd = new FolderBrowserDialog { Description = "Select the folder containing your .gguf models", ShowNewFolderButton = true };
+                    if (fbd.ShowDialog() != DialogResult.OK || !Directory.Exists(fbd.SelectedPath)) goto selectEngine;
+                    options.ModelDirectory = fbd.SelectedPath;
+                    try { File.WriteAllText(Path.Combine(settingsDirectory, "launcher-config.json"), System.Text.Json.JsonSerializer.Serialize(options, new System.Text.Json.JsonSerializerOptions { WriteIndented = true })); } catch { }
+                }
                 try
                 {
                     modelItems = Directory.EnumerateFiles(options.ModelDirectory, "*.gguf", SearchOption.AllDirectories)

@@ -140,7 +140,7 @@ internal sealed class LauncherOrchestrator
         details.Add("The DSH custom OpenAI-compatible provider must point to the API endpoint above.");
         if (request.Engine == InferenceEngine.Strata) details.Add("For Strata, the DSH model ID must exactly match the ID returned by /v1/models.");
         details.Add("Closing the supervisor stops only an inference server started by this launcher.");
-        details.Add("SearXNG and DSH are intentionally left running.");
+        details.Add(request.SkipSearxng ? "DSH is intentionally left running." : "SearXNG and DSH are intentionally left running.");
 
         LogService.Info($"DSH started with PID {_dsh.Id}; stdout={dshStdout}; stderr={dshStderr}.");
         _status("Ready.");

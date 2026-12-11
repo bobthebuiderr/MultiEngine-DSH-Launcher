@@ -474,6 +474,7 @@ internal sealed class SupervisorForm : Form
     private readonly List<LiveLogPanel> _logPanels = [];
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 900 };
     private readonly System.Windows.Forms.Timer _uptimeTimer = new() { Interval = 500 };
+    private readonly NotifyIcon _trayIcon;
     private bool _checking;
 
     public SupervisorForm(RunningSession session, LauncherOptions options)
@@ -482,12 +483,12 @@ internal sealed class SupervisorForm : Form
         UiTheme.ConfigureForm(this, "DSH Multi-Engine — Running", new Size(1120, 740), new Size(860, 580));
 
         var title = UiTheme.Label("DSH Supervisor", title: true); title.Location = new Point(24, 16); title.Size = new Size(400, 32); Controls.Add(title);
-        var subtitle = UiTheme.Label("Closing this window stops only the inference server started by this launcher. SearXNG and DSH remain running.", muted: true);
+        var subtitle = UiTheme.Label(session.SkipSearxng ? "Closing this window stops only the inference server started by this launcher. DSH remains running." : "Closing this window stops only the inference server started by this launcher. SearXNG and DSH remain running.", muted: true);
         subtitle.Location = new Point(24, 50); subtitle.Size = new Size(960, 22); subtitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; Controls.Add(subtitle);
 
         var statusCard = new RoundedCard { Location = new Point(24, 82), Size = new Size(1056, 52), FillColor = Palette.Surface, BorderColor = Palette.Border, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         _enginePill = new StatusPill { Location = new Point(12, 11), Size = new Size(240, 30), PillText = session.Engine == InferenceEngine.LlamaCpp ? "llama.cpp: checking" : "Strata: checking", DotColor = Palette.Warning };
-        _searxPill = new StatusPill { Location = new Point(264, 11), Size = new Size(210, 30), PillText = "SearXNG: checking", DotColor = Palette.Warning };
+        _searxPill = new StatusPill { Location = new Point(264, 11), Size = new Size(210, 30), PillText = session.SkipSearxng ? "SearXNG: skipped" : "SearXNG: checking", DotColor = session.SkipSearxng ? Palette.Muted : Palette.Warning };
         _uptimePill = new StatusPill { Location = new Point(486, 11), Size = new Size(180, 30), PillText = "Uptime  00:00:00", ShowDot = false };
         statusCard.Controls.AddRange([_enginePill, _searxPill, _uptimePill]); Controls.Add(statusCard);
 
@@ -538,13 +539,23 @@ internal sealed class SupervisorForm : Form
         ShowPage(0);
 
         var open = UiTheme.Button("Open DSH", primary: true); open.Location = new Point(24, 666); open.Size = new Size(124, 38); open.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-        var logs = UiTheme.Button("Open Logs"); logs.Location = new Point(160, 666); logs.Size = new Size(118, 38); logs.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+        var dataBtn = UiTheme.Button("Open Data Folder"); dataBtn.Location = new Point(160, 666); dataBtn.Size = new Size(152, 38); dataBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
         var stop = UiTheme.Button("Stop && Exit", danger: true); stop.Location = new Point(952, 666); stop.Size = new Size(128, 38); stop.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
 
-        open.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(_session.DshWebUrl) { UseShellExecute = true }); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not open DSH", MessageBoxButtons.OK, MessageBoxIcon.Error); } };
-        logs.Click += (_, _) => { try { var explorer = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "explorer.exe")) { UseShellExecute = false }; explorer.ArgumentList.Add(_options.LogDirectory); Process.Start(explorer); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not open logs", MessageBoxButtons.OK, MessageBoxIcon.Error); } };
+        var dataFolder = Path.GetDirectoryName(_options.LogDirectory) ?? _options.LogDirectory;
+        open.Click += (_, _) => OpenDshUrl();
+        dataBtn.Click += (_, _) => { try { var explorer = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "explorer.exe")) { UseShellExecute = false }; explorer.ArgumentList.Add(dataFolder); Process.Start(explorer); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not open data folder", MessageBoxButtons.OK, MessageBoxIcon.Error); } };
         stop.Click += (_, _) => { Tag = "exit"; Close(); };
-        Controls.AddRange([open, logs, stop]);
+        Controls.AddRange([open, dataBtn, stop]);
+
+        var trayMenu = new ContextMenuStrip { BackColor = Palette.Surface, ForeColor = Palette.Text, ShowImageMargin = false };
+        trayMenu.Items.Add("Show Supervisor", null, (_, _) => RestoreFromTray());
+        trayMenu.Items.Add("Open DSH", null, (_, _) => OpenDshUrl());
+        trayMenu.Items.Add(new ToolStripSeparator());
+        trayMenu.Items.Add("Stop & Exit", null, (_, _) => { RestoreFromTray(); Tag = "exit"; Close(); });
+        _trayIcon = new NotifyIcon { Icon = Icon ?? SystemIcons.Application, Text = "DSH Supervisor", Visible = true, ContextMenuStrip = trayMenu };
+        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized) { Hide(); ShowInTaskbar = false; } };
 
         FormClosing += OnFormClosing;
         _timer.Tick += async (_, _) => await RefreshStatusAsync();
@@ -639,10 +650,17 @@ internal sealed class SupervisorForm : Form
         if (Tag as string == "exit") return;
         if (e.CloseReason != CloseReason.UserClosing) return;
         var question = _session.InferenceStartedByLauncher
-            ? $"Closing this window will stop the {_session.Engine} server started by this launcher. SearXNG and DSH will remain running.\r\n\r\nContinue?"
-            : $"Closing this window will leave the existing {_session.Engine} server and SearXNG running. DSH will also remain running.\r\n\r\nContinue?";
+            ? (_session.SkipSearxng
+                ? $"Closing this window will stop the {_session.Engine} server started by this launcher. DSH will remain running.\r\n\r\nContinue?"
+                : $"Closing this window will stop the {_session.Engine} server started by this launcher. SearXNG and DSH will remain running.\r\n\r\nContinue?")
+            : (_session.SkipSearxng
+                ? $"Closing this window will leave the existing {_session.Engine} server and DSH running.\r\n\r\nContinue?"
+                : $"Closing this window will leave the existing {_session.Engine} server and SearXNG running. DSH will also remain running.\r\n\r\nContinue?");
         if (MessageBox.Show(this, question, "Confirm shutdown", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) e.Cancel = true;
     }
 
-    protected override void OnFormClosed(FormClosedEventArgs e) { _uptimeTimer.Stop(); _uptimeTimer.Dispose(); _timer.Stop(); _timer.Dispose(); _strataTerminal?.StopProcess(); base.OnFormClosed(e); }
+    private void OpenDshUrl() { try { Process.Start(new ProcessStartInfo(_session.DshWebUrl) { UseShellExecute = true }); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not open DSH", MessageBoxButtons.OK, MessageBoxIcon.Error); } }
+    private void RestoreFromTray() { ShowInTaskbar = true; Show(); WindowState = FormWindowState.Normal; Activate(); }
+
+    protected override void OnFormClosed(FormClosedEventArgs e) { _trayIcon.Visible = false; _trayIcon.Dispose(); _uptimeTimer.Stop(); _uptimeTimer.Dispose(); _timer.Stop(); _timer.Dispose(); _strataTerminal?.StopProcess(); base.OnFormClosed(e); }
 }
