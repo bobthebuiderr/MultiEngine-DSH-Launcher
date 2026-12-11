@@ -1,0 +1,29 @@
+# .NET build & publish outputs
+bin/
+obj/
+dist/
+*.exe
+*.dll
+*.pdb
+
+# Local launcher runtime data & logs
+data/
+*.log
+launcher-config.json
+launcher-state.json
+llama-server-args.txt
+strata-serve-args.txt
+dsh-env.txt
+
+# Visual Studio / Rider / VS Code
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Windows
+Thumbs.db
+Desktop.ini
