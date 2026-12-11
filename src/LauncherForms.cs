@@ -200,7 +200,8 @@ internal sealed class LaunchConfigurationForm : Form
             StrataProfileName = strataProfile?.Name ?? "",
             Workspace = workspace,
             ForceRestart = _restart.Checked,
-            UpdateDsh = _update.Checked
+            UpdateDsh = _update.Checked,
+            SkipSearxng = _skipSearxng.Checked
         };
         DialogResult = DialogResult.OK;
         Close();

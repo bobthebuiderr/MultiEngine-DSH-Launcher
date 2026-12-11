@@ -1,4 +1,4 @@
-# DSH Multi-Engine Launcher (v1.1.0)
+# DSH Multi-Engine Launcher (v1.1.1)
 
 A native Windows desktop launcher (C# / WinForms, .NET 10) for running **DSH** with either **llama.cpp** or **Strata Terminal** profiles. Publishes to a single, self-contained portable `DSHLauncher.exe` that can be placed anywhere on Windows 10/11 x64.
 
@@ -10,6 +10,8 @@ A native Windows desktop launcher (C# / WinForms, .NET 10) for running **DSH** w
 - **Collapsible Startup Log Drawer**: Click **Show more** during model loading to watch live launcher, engine, and DSH startup output in real time.
 - **Direct Settings Editor**: Edit inference arguments and DSH environment variables directly inside the launcher (with automatic validation and saving) or open them in Notepad.
 - **Modern Dark UI**: Windows 11 dark chrome, rounded custom controls, status pills, smooth uptime counter, and zero external NuGet dependencies.
+
+- **Optional SearXNG**: Check **Skip SearXNG (run without local search server)** in the launch window to run without Docker or a local SearXNG instance (your choice is saved automatically).
 
 ## Build a Portable Standalone EXE
 
@@ -42,3 +44,12 @@ On first run, `DSHLauncher.exe` creates and stores all of its configuration, sta
 
 - Strata connections are restricted to loopback hosts (`127.0.0.1`, `::1`, `localhost`).
 - Closing the Supervisor window stops only the inference server started by the launcher; externally managed Strata runtimes, SearXNG, and DSH are not terminated.
+
+## Credits
+
+This is an unofficial community launcher built to work alongside the following projects:
+
+- [Strata](https://github.com/Niko1221/Strata) — Local LLM serving engine, profiles, and terminal monitor.
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) — High-performance local GGUF inference server.
+- **DSH** — DeepSeek Harness web interface and agent runtime.
+- [SearXNG](https://github.com/searxng/searxng) — Self-hosted metasearch engine.

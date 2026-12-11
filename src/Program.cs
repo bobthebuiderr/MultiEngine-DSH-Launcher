@@ -182,6 +182,7 @@ internal static class Program
                 Workspace = selected.Workspace,
                 ForceRestart = selected.ForceRestart,
                 UpdateDsh = selected.UpdateDsh,
+                SkipSearxng = selected.SkipSearxng,
                 ServerArgumentsText = serverArgs,
                 DshEnvironmentText = dshEnvText,
                 ExtraEnvironment = extraEnv
