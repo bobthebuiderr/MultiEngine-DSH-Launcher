@@ -1,4 +1,4 @@
-# DSH Multi-Engine Launcher (v1.2.0)
+# DSH Multi-Engine Launcher (v1.3.0-preview.2 — lifecycle stages 1–2 + tray lifetime correction)
 
 A native Windows desktop launcher (C# / WinForms, .NET 10) for running **DSH** with either **llama.cpp** or **Strata Terminal** profiles. Publishes to a single, self-contained portable `DSHLauncher.exe` that can be placed anywhere on Windows 10/11 x64.
 
@@ -10,7 +10,7 @@ A native Windows desktop launcher (C# / WinForms, .NET 10) for running **DSH** w
 - **Model Library**: Asynchronous, cancellable model scan with progress, GGUF metadata (architecture, quantisation, context, size), filtering, split-model grouping and a metadata cache.
 - **Launch Profiles**: Save and re-apply model + arguments + options per engine (Strata profiles are only referenced by name, never rewritten).
 - **Quick Settings**: Labelled fields for context size, GPU layers, devices, tensor split, flash attention, KV cache types, parallel sequences, host and port — kept in sync with the raw arguments editor.
-- **Safe Lifecycle**: Staged startup with automatic rollback, Job Objects so owned servers cannot outlive a crashed launcher, graceful-then-forced shutdown, optional automatic recovery, and cleanup of leftovers from a previous crash.
+- **Safe Lifecycle**: Staged startup with automatic rollback, explicit process ownership, serialized termination, verified process/descendant exit, Job Object diagnostics, crash-leftover recovery, and a Supervisor that can be hidden to the notification area without stopping inference. Only **Stop & Exit** requests normal shutdown.
 - **Live Streaming Logs**: Incremental, redacted log tabs (rotation/truncation aware) and a collapsible startup log drawer.
 - **Backups & Diagnostics**: One-click backup/restore of all settings, session history, and a redacted diagnostics bundle for support.
 - **Optional SearXNG**: Tick **Skip SearXNG** to run without Docker or a local SearXNG instance.
@@ -34,7 +34,11 @@ The logic that does not need a window (paths, security policy, process planning,
 dotnet run --project tests\DSHLauncher.Tests
 ```
 
-See [docs/TESTING.md](docs/TESTING.md) for what is and is not covered.
+See [docs/TESTING.md](docs/TESTING.md) for what is and is not covered, [docs/SHUTDOWN.md](docs/SHUTDOWN.md) for process ownership and shutdown behaviour, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the lifecycle implementation notes.
+
+## Supervisor window lifetime
+
+Closing the Supervisor window minimizes the same form instance and removes its taskbar button; it remains alive in the notification area and does **not** stop inference, DSH or SearXNG. The modal form is deliberately not hidden or disposed, so the launcher does not recreate the Supervisor. Use the tray icon → **Show Supervisor** to restore that same window. Use tray icon → **Stop & Exit** to run the coordinated shutdown. Windows shutdown also runs the coordinated cleanup path.
 
 ## Data Folder and Configuration
 
@@ -77,8 +81,8 @@ The launcher resolves **one** data root at startup (`DSH_LAUNCHER_HOME` if set, 
 - **Network exposure**: both engines are loopback-only by default. llama.cpp can listen on the network only with `AllowNetworkExposure`, and an unauthenticated exposed server additionally needs `AllowUnauthenticatedNetworkExposure`. The Supervisor always shows the real exposure and authentication state. Strata connections are restricted to loopback hosts.
 - **Secrets**: keep API keys on the **Secrets** tab. They are stored with Windows DPAPI and referenced as `secret:NAME` from `dsh-env.txt` or the llama-server arguments. The launcher offers to move plaintext keys it finds. Secret values are masked in logs, log viewers, error dialogs and diagnostics.
 - **Process execution**: every child process is planned by one component that validates the executable, uses argument lists instead of command strings where possible, refuses values `cmd.exe` cannot carry safely (`%`, quotes, line breaks), refuses scripts on network shares, and writes an audit line for each launch.
-- **Process ownership**: closing the Supervisor stops only the inference server this launcher started. Externally managed Strata runtimes, SearXNG and DSH are never terminated by shutdown; the Supervisor refuses to restart processes it does not own.
-- **Known limitation**: DSH's own stdout/stderr files are written by `cmd.exe` so DSH can outlive the launcher; those files on disk are therefore not redacted (the launcher's log viewers and diagnostics bundle are).
+- **Process ownership**: an explicitly confirmed Supervisor exit stops only the inference server this launcher started. Externally managed Strata runtimes, SearXNG and DSH are never terminated by normal shutdown; the Supervisor refuses to restart processes it does not own. An unexpected modal-window return is logged and the Supervisor is reopened rather than allowing the launcher scope to unwind and dispose the inference process Job Object.
+- **Known limitations**: DSH's own stdout/stderr files are written by `cmd.exe` so DSH can outlive the launcher; those files on disk are therefore not redacted (the launcher's log viewers and diagnostics bundle are). The Supervisor and inference process still share the launcher process; this is not a separate Windows service. A Windows shutdown can terminate the launcher and its kill-on-close Job Objects.
 
 ## Credits
 

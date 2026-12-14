@@ -31,8 +31,16 @@ internal readonly record struct ProcessIdentity(int Pid, DateTime StartTimeUtc, 
     /// <summary>Force-kills the process only if it is still the same process that was recorded.</summary>
     public bool TryKill()
     {
-        if (!IsAlive()) return false;
-        try { using var p = Process.GetProcessById(Pid); p.Kill(); return true; }
+        try
+        {
+            using var p = Process.GetProcessById(Pid);
+            if (p.HasExited) return false;
+            // Revalidate after opening the handle. The PID may have been recycled between
+            // the initial observation and Process.GetProcessById.
+            if (Math.Abs((p.StartTime.ToUniversalTime() - StartTimeUtc).TotalSeconds) >= 2) return false;
+            p.Kill();
+            return true;
+        }
         catch { return false; }
     }
 }

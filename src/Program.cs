@@ -234,14 +234,35 @@ internal static class Program
                 return;
             }
             if (engine == InferenceEngine.LlamaCpp) ModelUsageStore.Record(paths.ModelUsageFile, launchRequest.ModelPath, EngineRegistry.Get(engine).DisplayName);
-            using var supervisor = new SupervisorForm(progress.Session, options);
-            supervisor.ShowDialog();
-            Log.Info("Supervisor window closed.");
+            // Keep the owning launcher process (and its Job Object handles) alive for the
+            // entire inference session. If WinForms ever returns from the modal supervisor
+            // without its coordinated shutdown completing, reopen it instead of unwinding
+            // this scope and killing the inference process as a side effect.
+            while (true)
+            {
+                using var supervisor = new SupervisorForm(progress.Session, options);
+                supervisor.ShowDialog();
+                if (supervisor.ShutdownCompleted)
+                {
+                    Log.Info("Supervisor closed after coordinated shutdown completed.");
+                    break;
+                }
+                if (Environment.HasShutdownStarted)
+                {
+                    Log.Warn("Windows shutdown detected after supervisor closed; allowing process teardown.");
+                    break;
+                }
+                Log.Error("Supervisor dialog returned without completing shutdown. Keeping the inference session alive and reopening the supervisor.");
+                Thread.Sleep(750);
+            }
         }
         finally
         {
-            // Idempotent: a no-op if the window already ran the shutdown sequence.
-            orchestrator?.CleanupInference("launcher exited");
+            // Never tear down inference merely because a modal UI returned unexpectedly.
+            // Normal user shutdown has already completed the coordinator; Windows shutdown
+            // will terminate the owning process and its kill-on-close Job Objects.
+            if (orchestrator?.Shutdown.IsShuttingDown == true)
+                orchestrator.CleanupInference("launcher shutdown completed");
         }
     }
 

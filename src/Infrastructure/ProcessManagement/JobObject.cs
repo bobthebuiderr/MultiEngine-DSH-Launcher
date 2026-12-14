@@ -62,10 +62,21 @@ internal sealed class JobObject : IDisposable
         }
     }
 
-    public void Terminate(uint exitCode = 1)
+    public bool Terminate(uint exitCode = 1)
     {
-        if (_handle == IntPtr.Zero) return;
-        try { _ = TerminateJobObject(_handle, exitCode); } catch { }
+        if (_handle == IntPtr.Zero) return false;
+        try
+        {
+            if (TerminateJobObject(_handle, exitCode)) return true;
+            var error = Marshal.GetLastWin32Error();
+            LogService.For("process").Warn($"TerminateJobObject failed (Win32 {error}).");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            LogService.For("process").Warn($"TerminateJobObject failed: {ex.Message}");
+            return false;
+        }
     }
 
     private static int SafePid(Process p) { try { return p.Id; } catch { return -1; } }

@@ -142,6 +142,8 @@ public class ShutdownCoordinatorTests
         var run = s.RunAsync("x");
         Assert.True(s.IsShuttingDown);
         gate.SetResult(); await run;
+        Assert.Equal(ShutdownState.Completed, s.State);
+        Assert.True(s.CurrentPhase is null);
     }
 
     [Test] public async Task FailingStepDoesNotPreventLaterStepsAndIsReported()
@@ -153,6 +155,8 @@ public class ShutdownCoordinatorTests
         await s.RunAsync("x");
         Assert.True(released);
         Assert.True(s.Report.Any(r => r.Contains("FAILED")));
+        Assert.Equal(ShutdownState.CompletedWithErrors, s.State);
+        Assert.True(s.HasFailures);
     }
 
     [Test] public void BlockingRunCompletesBeforeReturning()
@@ -162,6 +166,16 @@ public class ShutdownCoordinatorTests
         s.AddStep(ShutdownPhase.RequestGracefulTermination, "stop", async _ => { await Task.Delay(150); done = true; });
         s.RunBlocking("x");
         Assert.True(done);
+    }
+
+    [Test] public void BlockingRunDoesNotReturnAtDiagnosticTimeoutWhileCleanupIsActive()
+    {
+        var done = false;
+        var s = new ShutdownCoordinator();
+        s.AddStep(ShutdownPhase.RequestGracefulTermination, "slow", async _ => { await Task.Delay(120); done = true; });
+        s.RunBlocking("timeout-test", TimeSpan.FromMilliseconds(10));
+        Assert.True(done);
+        Assert.Equal(ShutdownState.Completed, s.State);
     }
 }
 
@@ -191,6 +205,23 @@ public class ProcessSupervisorTests
             Assert.Equal(ManagedStatus.Exited, mo.Status);
         }
         finally { try { owned.Kill(); } catch { } try { external.Kill(); } catch { } }
+    }
+
+
+    [Test] public async Task ConcurrentStopRequestsAreSerializedAndOnlyCompleteAfterExit()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var sup = new ProcessSupervisor(TimeSpan.FromSeconds(2));
+        var child = Sleeper();
+        try
+        {
+            var managed = sup.RegisterOwned("inference", child, "/bin/sleep", ProcessLifetime.StopOnLauncherExit, true);
+            var results = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => sup.StopAsync(managed, "concurrency test")));
+            Assert.True(results.All(x => x));
+            Assert.True(child.HasExited);
+            Assert.Equal(ManagedStatus.Exited, managed.Status);
+        }
+        finally { try { if (!child.HasExited) child.Kill(); } catch { } }
     }
 
     [Test] public async Task ShutdownStopsOwnedButLeavesSurvivorsAndExternals()

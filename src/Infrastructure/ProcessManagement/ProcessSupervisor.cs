@@ -20,7 +20,7 @@ internal enum ProcessLifetime
     SurviveLauncherExit
 }
 
-internal enum ManagedStatus { Starting, Running, Stopping, Exited, Failed }
+internal enum ManagedStatus { Starting, Running, Stopping, Exited, Failed, TerminationFailed, Unknown }
 
 /// <summary>One entry in the process table. The launcher's complete picture of a process it started or borrowed.</summary>
 internal sealed class ManagedProcess
@@ -41,6 +41,15 @@ internal sealed class ManagedProcess
     public CancellationTokenSource Cancellation { get; } = new();
     /// <summary>True if the root is a console program started directly, so Ctrl+C is a valid graceful request.</summary>
     public bool SupportsCtrlC { get; init; }
+    /// <summary>True only when this owned process was successfully assigned to its kill-on-close Job Object.</summary>
+    public bool JobObjectAssigned { get; internal set; }
+    public bool JobObjectCreationSucceeded { get; internal set; }
+    public bool JobObjectAssignmentFailed { get; internal set; }
+    public string JobObjectStatus => !IsOwned || Lifetime != ProcessLifetime.StopOnLauncherExit
+        ? "Not required" : JobObjectAssigned ? "Active" :
+        (Status is ManagedStatus.Exited or ManagedStatus.Failed) ? "Released" :
+        JobObjectAssignmentFailed ? "Assignment failed" : "Unavailable";
+    internal SemaphoreSlim StopGate { get; } = new(1, 1);
 
     internal Process? Process { get; set; }
     internal LoggedProcess? Logged { get; set; }
@@ -53,8 +62,9 @@ internal sealed class ManagedProcess
     {
         get
         {
-            if (Process == null) return Status is ManagedStatus.Exited or ManagedStatus.Failed;
-            try { Process.Refresh(); return Process.HasExited; } catch { return true; }
+            if (Process == null) return Identity is { } identity ? !identity.IsAlive() : Status is ManagedStatus.Exited or ManagedStatus.Failed;
+            try { Process.Refresh(); return Process.HasExited; }
+            catch { return Identity is { } identity ? !identity.IsAlive() : false; }
         }
     }
 
@@ -115,7 +125,13 @@ internal sealed class ProcessSupervisor : IDisposable
         if (lifetime == ProcessLifetime.StopOnLauncherExit)
         {
             managed.Job = JobObject.TryCreate(role);
-            if (managed.Job != null && !managed.Job.TryAssign(process)) { managed.Job.Dispose(); managed.Job = null; }
+            managed.JobObjectCreationSucceeded = managed.Job != null;
+            if (managed.Job != null && !managed.Job.TryAssign(process))
+            {
+                managed.Job.Dispose(); managed.Job = null;
+                managed.JobObjectAssignmentFailed = true;
+            }
+            managed.JobObjectAssigned = managed.Job != null;
             Log.Info(managed.Job != null
                 ? $"{role} PID {process.Id} placed in a kill-on-close Job Object (it cannot outlive the launcher)."
                 : $"{role} PID {process.Id} is not in a Job Object; it will be stopped by process-tree termination only.");
@@ -177,6 +193,7 @@ internal sealed class ProcessSupervisor : IDisposable
             if (orphans.Count > 0)
                 Log.Warn($"{managed.Role} left {orphans.Count} descendant process(es) running: {string.Join(", ", orphans.Select(o => $"{o.Name}({o.Pid})"))}.");
         }
+        PersistActiveSession();
         try { ProcessExited?.Invoke(managed); } catch (Exception ex) { Log.Error("ProcessExited handler failed", ex); }
     }
 
@@ -210,14 +227,22 @@ internal sealed class ProcessSupervisor : IDisposable
             Log.Info($"Not stopping {managed.Role} PID {managed.Pid}: it is externally owned.");
             return false;
         }
-        if (managed.Status is ManagedStatus.Stopping or ManagedStatus.Exited) return true;
-        managed.Status = ManagedStatus.Stopping;
-        Log.Info($"Stopping {managed.Role} PID {managed.Pid} ({reason}).");
-        try { managed.Cancellation.Cancel(); } catch { }
 
-        var process = managed.Process;
+        await managed.StopGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if ((managed.Status is ManagedStatus.Exited or ManagedStatus.Failed) &&
+                !IsIdentityAlive(managed) && managed.Descendants.All(d => !d.IsAlive()))
+                return true;
+
+            // A previous stop attempt may have failed, or the root may have exited while
+            // recorded descendants remain. Re-enter the stop path rather than reporting success. Re-enter the stop path rather than treating
+            // Stopping/TerminationFailed as success; callers must never infer termination from intent.
+            managed.Status = ManagedStatus.Stopping;
+            Log.Info($"Stopping {managed.Role} PID {managed.Pid} ({reason}).");
+            try { managed.Cancellation.Cancel(); } catch { }
+
+            var process = managed.Process;
             if (process != null && !SafeHasExited(process))
             {
                 TrackDescendants(managed);
@@ -226,54 +251,122 @@ internal sealed class ProcessSupervisor : IDisposable
                 if (requested)
                 {
                     Log.Info($"Graceful stop requested for {managed.Role}; waiting up to {_terminationTimeout.TotalSeconds:0}s.");
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    timeout.CancelAfter(_terminationTimeout);
+                    using var timeout = new CancellationTokenSource(_terminationTimeout);
                     try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { Log.Warn($"{managed.Role} did not exit within the timeout; forcing termination."); }
+                    catch (OperationCanceledException) { Log.Warn($"{managed.Role} did not exit gracefully within the timeout."); }
                 }
+
                 if (!SafeHasExited(process))
                 {
                     try { process.Kill(entireProcessTree: true); }
-                    catch (Exception ex) { Log.Warn($"Kill failed for {managed.Role}: {ex.Message}"); }
-                    using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    try { await process.WaitForExitAsync(wait.Token).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { Log.Error($"Timed out waiting for {managed.Role} PID {managed.Pid} to exit."); }
+                    catch (Exception ex) { Log.Warn($"Process-tree termination request failed for {managed.Role} PID {managed.Pid}: {ex.Message}"); }
+                    if (!await WaitForExitBoundedAsync(process, TimeSpan.FromSeconds(10)).ConfigureAwait(false))
+                    {
+                        Log.Warn($"Process-tree termination did not confirm exit for {managed.Role} PID {managed.Pid}; trying its Job Object.");
+                        if (managed.Job != null && !managed.Job.Terminate())
+                            Log.Error($"Job Object termination request failed for {managed.Role} PID {managed.Pid}.");
+                        await WaitForExitBoundedAsync(process, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                    }
                 }
             }
+            else if (process == null && IsIdentityAlive(managed))
+            {
+                // We may only act on the exact PID/start-time identity captured at registration.
+                if (managed.Identity is { } identity) identity.TryKill();
+            }
 
-            // Anything recorded as a descendant that is still alive escaped the tree kill: terminate it (owned processes only).
+            // Kill recorded descendants only when their PID + creation time still match.
             foreach (var descendant in managed.Descendants.ToList())
-                if (descendant.TryKill()) Log.Warn($"Terminated orphaned descendant {descendant.Name} (PID {descendant.Pid}) of {managed.Role}.");
-            managed.Job?.Terminate();
-        }
-        finally
-        {
-            managed.ExitCode ??= process == null ? null : ReadExitCode(process);
-            managed.Status = ManagedStatus.Exited;
-            managed.Job?.Dispose();
-            managed.Job = null;
+                if (descendant.IsAlive() && descendant.TryKill())
+                    Log.Warn($"Terminated recorded descendant {descendant.Name} (PID {descendant.Pid}) of {managed.Role}.");
+
+            var exited = process == null ? !IsIdentityAlive(managed) : SafeHasExited(process);
+            var liveDescendants = managed.Descendants.Where(d => d.IsAlive()).ToList();
+            if (liveDescendants.Count > 0 && managed.Job != null)
+            {
+                managed.Job.Terminate();
+                await WaitForIdentitiesExitAsync(liveDescendants, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                liveDescendants = liveDescendants.Where(d => d.IsAlive()).ToList();
+            }
+            if (!exited && managed.Job != null)
+            {
+                managed.Job.Terminate();
+                exited = await WaitForExitBoundedAsync(process!, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+
+            if (exited && liveDescendants.Count == 0)
+            {
+                managed.ExitCode ??= process == null ? null : ReadExitCode(process);
+                managed.Status = managed.ExitCode is null or 0 ? ManagedStatus.Exited : ManagedStatus.Failed;
+                managed.Job?.Dispose();
+                managed.Job = null;
+                managed.JobObjectAssigned = false;
+                Log.Info($"Confirmed termination of {managed.Role} PID {managed.Pid}.");
+            }
+            else
+            {
+                managed.Status = ManagedStatus.TerminationFailed;
+                var descendantText = liveDescendants.Count == 0 ? "" : $"; {liveDescendants.Count} recorded descendant(s) remain alive";
+                Log.Error($"Could not confirm complete termination of {managed.Role} PID {managed.Pid}{descendantText}. The process remains tracked; another stop attempt is permitted.");
+            }
+
             PersistActiveSession();
+            return exited;
         }
-        return true;
+        catch (Exception ex)
+        {
+            managed.Status = ManagedStatus.TerminationFailed;
+            Log.Error($"Stop operation failed for {managed.Role} PID {managed.Pid}; the process remains tracked for recovery.", ex);
+            PersistActiveSession();
+            return false;
+        }
+        finally { managed.StopGate.Release(); }
+    }
+
+    private static bool IsIdentityAlive(ManagedProcess managed) => managed.Identity is { } identity && identity.IsAlive();
+
+    private static async Task<bool> WaitForExitBoundedAsync(Process process, TimeSpan timeout)
+    {
+        if (SafeHasExited(process)) return true;
+        using var wait = new CancellationTokenSource(timeout);
+        try { await process.WaitForExitAsync(wait.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (InvalidOperationException) { }
+        return SafeHasExited(process);
+    }
+
+    private static async Task WaitForIdentitiesExitAsync(IReadOnlyList<ProcessIdentity> identities, TimeSpan timeout)
+    {
+        var until = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < until && identities.Any(x => x.IsAlive()))
+            await Task.Delay(100).ConfigureAwait(false);
     }
 
     /// <summary>Stops owned processes that must not outlive the launcher, newest first. Survivors (DSH) and external processes are left alone.</summary>
     public async Task StopOwnedForShutdownAsync(CancellationToken ct = default)
     {
+        var failures = new List<string>();
         foreach (var managed in Snapshot().Reverse<ManagedProcess>())
         {
             if (!managed.IsOwned) { Log.Info($"Leaving external {managed.Role} (PID {managed.Pid}) running."); continue; }
             if (managed.Lifetime == ProcessLifetime.SurviveLauncherExit) { Log.Info($"Leaving {managed.Role} (PID {managed.Pid}) running by design."); continue; }
-            await StopAsync(managed, "launcher shutting down", ct).ConfigureAwait(false);
+            if (!await StopAsync(managed, "launcher shutting down", ct).ConfigureAwait(false))
+                failures.Add($"{managed.Role} PID {managed.Pid} ({managed.Status})");
         }
+        if (failures.Count > 0)
+            throw new InvalidOperationException("Could not confirm termination of: " + string.Join(", ", failures));
     }
 
     /// <summary>Stops processes flagged StopOnStartupFailure after a failed launch.</summary>
     public async Task StopForFailedStartupAsync(CancellationToken ct = default)
     {
+        var failures = new List<string>();
         foreach (var managed in Snapshot().Reverse<ManagedProcess>())
-            if (managed.IsOwned && managed.StopOnStartupFailure)
-                await StopAsync(managed, "startup failed", ct).ConfigureAwait(false);
+            if (managed.IsOwned && managed.StopOnStartupFailure &&
+                !await StopAsync(managed, "startup failed", ct).ConfigureAwait(false))
+                failures.Add($"{managed.Role} PID {managed.Pid} ({managed.Status})");
+        if (failures.Count > 0)
+            throw new InvalidOperationException("Startup rollback could not confirm termination of: " + string.Join(", ", failures));
     }
 
     /// <summary>Releases handles. Surviving processes keep running; their log files are closed on our side only.</summary>
@@ -281,13 +374,20 @@ internal sealed class ProcessSupervisor : IDisposable
     {
         foreach (var managed in Snapshot())
         {
-            // A surviving process's job must be dropped WITHOUT killing it (it never has one), and log pumps are closed.
+            // Closing a kill-on-close Job Object is the final safety net for a process that
+            // resisted explicit termination. Verify identity after closing it before clearing
+            // crash-recovery bookkeeping.
+            try { managed.Job?.Dispose(); } catch { }
+            managed.Job = null;
+            managed.JobObjectAssigned = false;
             try { managed.Logged?.Dispose(); } catch { }
             if (managed.Logged == null) try { managed.Process?.Dispose(); } catch { }
             managed.Logged = null;
             managed.Process = null;
+            if (IsIdentityAlive(managed)) managed.Status = ManagedStatus.TerminationFailed;
         }
-        ClearActiveSession();
+        if (Snapshot().Any(IsIdentityAlive)) PersistActiveSession();
+        else ClearActiveSession();
     }
 
     // ------------------------------------------------------------ crash-recovery bookkeeping
@@ -298,8 +398,16 @@ internal sealed class ProcessSupervisor : IDisposable
         try
         {
             var records = Snapshot()
-                .Where(p => p.IsOwned && p.Lifetime == ProcessLifetime.StopOnLauncherExit && p.Status is ManagedStatus.Running or ManagedStatus.Starting && p.Identity != null)
-                .Select(p => new ActiveProcessRecord(p.Role, p.Pid, p.Identity!.Value.StartTimeUtc, p.Identity.Value.Name))
+                .Where(p => p.IsOwned && p.Lifetime == ProcessLifetime.StopOnLauncherExit)
+                .SelectMany(p =>
+                {
+                    var identities = new List<(string Role, ProcessIdentity Identity)>();
+                    if (p.Identity is { } root && root.IsAlive()) identities.Add((p.Role, root));
+                    identities.AddRange(p.Descendants.Where(d => d.IsAlive()).Select(d => ($"{p.Role}:descendant", d)));
+                    return identities;
+                })
+                .DistinctBy(x => (x.Identity.Pid, x.Identity.StartTimeUtc))
+                .Select(x => new ActiveProcessRecord(x.Role, x.Identity.Pid, x.Identity.StartTimeUtc, x.Identity.Name))
                 .ToList();
             if (records.Count == 0) { ClearActiveSession(); return; }
             Directory.CreateDirectory(Path.GetDirectoryName(_activeSessionFile)!);
@@ -316,13 +424,22 @@ internal sealed class ProcessSupervisor : IDisposable
         try { if (File.Exists(_activeSessionFile)) File.Delete(_activeSessionFile); } catch { }
     }
 
-    private static bool SafeHasExited(Process p) { try { return p.HasExited; } catch { return true; } }
+    private static bool SafeHasExited(Process p) { try { return p.HasExited; } catch { return false; } }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        foreach (var managed in Snapshot()) { try { managed.Cancellation.Dispose(); } catch { } try { managed.Job?.Dispose(); } catch { } }
+        foreach (var managed in Snapshot())
+        {
+            // Closing a kill-on-close job is the final OS-level safety net if a process could not
+            // be synchronously reaped. Never silently clear its tracking state first.
+            try { managed.Job?.Dispose(); } catch { }
+            managed.Job = null;
+            managed.JobObjectAssigned = false;
+            try { managed.Cancellation.Dispose(); } catch { }
+            try { managed.StopGate.Dispose(); } catch { }
+        }
     }
 
     internal sealed record ActiveProcessRecord(string Role, int Pid, DateTime StartTimeUtc, string Name);
@@ -356,10 +473,13 @@ internal static class OrphanRecovery
 
     internal static int TerminateStale(IEnumerable<ProcessIdentity> stale, string activeSessionFile)
     {
+        var identities = stale.Distinct().ToList();
         var count = 0;
-        foreach (var identity in stale)
+        foreach (var identity in identities)
             if (identity.TryKill()) { count++; Log.Warn($"Terminated stale process {identity.Name} (PID {identity.Pid}) from a previous launcher session."); }
-        try { File.Delete(activeSessionFile); } catch { }
+        var remaining = identities.Where(x => x.IsAlive()).ToList();
+        if (remaining.Count == 0) { try { File.Delete(activeSessionFile); } catch { } }
+        else Log.Warn($"Retaining stale-session record because {remaining.Count} process identity/identities remain alive.");
         return count;
     }
 

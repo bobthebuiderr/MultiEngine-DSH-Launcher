@@ -26,6 +26,9 @@ internal sealed class SupervisorForm : Form
     private readonly List<Button> _actionButtons = [];
     private readonly int _historyPageIndex;
     private bool _checking, _busy, _shutdownStarted, _shutdownComplete, _handlersDetached;
+
+    /// <summary>True only after the supervisor has completed its coordinated shutdown.</summary>
+    public bool ShutdownCompleted => _shutdownComplete;
     private DateTime _lastAutoProbe = DateTime.Now;
 
     public SupervisorForm(RunningSession session, LauncherOptions options)
@@ -461,11 +464,28 @@ internal sealed class SupervisorForm : Form
 
     private void OpenDshUrl() => ReportShell(ShellHelper.OpenUrl(_session.DshWebUrl));
 
-    private void RestoreFromTray() { ShowInTaskbar = true; Show(); WindowState = FormWindowState.Normal; Activate(); }
+    private void RestoreFromTray()
+    {
+        // Keep this same Form instance alive for the lifetime of the modal session.
+        // Calling Hide() on a modal form can make ShowDialog() return, which unwinds
+        // the using scope in Program.RunLauncher and causes the supervisor to be
+        // constructed again. That looks like a second launcher/supervisor instance.
+        ShowInTaskbar = true;
+        if (!Visible) Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+    }
 
     private void OnResizeMinimizeToTray(object? sender, EventArgs e)
     {
-        if (WindowState == FormWindowState.Minimized) { Hide(); ShowInTaskbar = false; }
+        if (WindowState == FormWindowState.Minimized)
+        {
+            // Do not Hide() a modal form: keep its modal message loop and the owning
+            // controller/process handles alive. Removing it from the taskbar while
+            // minimized gives the requested notification-area-only presentation.
+            ShowInTaskbar = false;
+            _trayIcon.Visible = true;
+        }
     }
 
     // ================================================================== shutdown
@@ -489,24 +509,37 @@ internal sealed class SupervisorForm : Form
 
     private async void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
+        var explicitExit = Tag as string == "exit";
+        LogService.For("ui").Warn($"Supervisor FormClosing received. CloseReason={e.CloseReason}; explicitExit={explicitExit}; shutdownStarted={_shutdownStarted}; shutdownComplete={_shutdownComplete}.");
         if (_shutdownComplete) return;
         if (_shutdownStarted) { e.Cancel = true; return; }
-        var explicitExit = Tag as string == "exit";
 
-        if (!explicitExit && e.CloseReason != CloseReason.UserClosing)
-            return;     // the OS is shutting down or the process is ending: Program runs the blocking shutdown after the window closes
-
-        if (!explicitExit)
+        // Closing the dashboard is a presentation-layer action, not a process-lifecycle action.
+        // Keep the owning application/controller and its process handles alive in the tray.
+        // Only the explicit Stop & Exit command may request an ordinary shutdown.
+        if (!explicitExit && e.CloseReason == CloseReason.UserClosing)
         {
-            var question = _session.InferenceStartedByLauncher
-                ? (_session.SkipSearxng
-                    ? $"Closing this window will stop the {_session.Engine} server started by this launcher. DSH will remain running.\r\n\r\nContinue?"
-                    : $"Closing this window will stop the {_session.Engine} server started by this launcher. SearXNG and DSH will remain running.\r\n\r\nContinue?")
-                : (_session.SkipSearxng
-                    ? $"Closing this window will leave the existing {_session.Engine} server and DSH running.\r\n\r\nContinue?"
-                    : $"Closing this window will leave the existing {_session.Engine} server and SearXNG running. DSH will also remain running.\r\n\r\nContinue?");
-            if (MessageBox.Show(this, question, "Confirm shutdown", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { e.Cancel = true; return; }
+            e.Cancel = true;
+            // Do not call Hide() here. This form is displayed with ShowDialog(); hiding
+            // a modal form can end the modal loop, return from ShowDialog(), dispose this
+            // form, and make Program construct another SupervisorForm. Keep the original
+            // form minimized and remove its taskbar button instead.
+            ShowInTaskbar = false;
+            WindowState = FormWindowState.Minimized;
+            _trayIcon.Visible = true;
+            LogService.For("ui").Info("Supervisor minimized to the notification area without ending its modal lifetime; the existing launcher process and managed services remain active.");
+            return;
         }
+
+        if (!explicitExit && e.CloseReason != CloseReason.WindowsShutDown)
+        {
+            e.Cancel = true;
+            LogService.For("ui").Error($"Blocked unexpected supervisor close request ({e.CloseReason}); managed processes remain active.");
+            return;
+        }
+
+        // Windows shutdown is a legitimate lifecycle event. Run the same ordered cleanup;
+        // do not bypass the coordinator merely because Windows initiated the close.
 
         // Shut down asynchronously so the window stays responsive while processes are asked to stop and then forced.
         e.Cancel = true;
@@ -514,7 +547,7 @@ internal sealed class SupervisorForm : Form
         UseWaitCursor = true;
         ShowNotice("Shutting down: stopping what this launcher started...");
         foreach (var button in _actionButtons) button.Enabled = false;
-        try { await _controller.Shutdown.RunAsync("supervisor window closed"); }
+        try { await _controller.Shutdown.RunAsync(explicitExit ? "user requested Stop & Exit" : "Windows shutdown"); }
         catch (Exception ex) { LogService.For("ui").Error("Shutdown failed", ex); }
         _shutdownComplete = true;
         if (!IsDisposed) BeginInvoke(Close);
