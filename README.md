@@ -1,4 +1,4 @@
-# DSH Multi-Engine Launcher (v1.3.0-preview.2 — lifecycle stages 1–2 + tray lifetime correction)
+# DSH Multi-Engine Launcher (v1.3.0-preview.1 — lifecycle stages 1–2 + tray lifetime correction)
 
 A native Windows desktop launcher (C# / WinForms, .NET 10) for running **DSH** with either **llama.cpp** or **Strata Terminal** profiles. Publishes to a single, self-contained portable `DSHLauncher.exe` that can be placed anywhere on Windows 10/11 x64.
 
