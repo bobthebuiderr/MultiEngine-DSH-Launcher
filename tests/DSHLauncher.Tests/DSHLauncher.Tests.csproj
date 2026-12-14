@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Dependency-free test runner. Links every UI-free source file so the logic can be tested on any OS. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>DSHLauncher.Tests</RootNamespace>
+    <AssemblyName>DSHLauncher.Tests</AssemblyName>
+    <NuGetAudit>false</NuGetAudit>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\Core\**\*.cs" />
+    <Compile Include="..\..\src\Infrastructure\**\*.cs" />
+    <Compile Include="..\..\src\Engines\**\*.cs" />
+    <Compile Include="..\..\src\Services\**\*.cs" />
+    <Compile Include="..\..\src\Terminal\**\*.cs" Exclude="..\..\src\Terminal\EmbeddedTerminal.cs" />
+  </ItemGroup>
+</Project>
